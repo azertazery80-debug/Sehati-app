@@ -1,0 +1,61 @@
+name: Build Sehati APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+
+      - name: Organize files
+        run: |
+          mkdir -p www assets keys
+          if [ -f sehati.html ]; then mv -f sehati.html www/index.html; fi
+          if [ -f icon.png ]; then mv -f icon.png assets/icon.png; fi
+          test -f www/index.html || { echo "sehati.html is missing"; exit 1; }
+          if [ ! -f keys/debug.keystore ]; then
+            keytool -genkeypair -keystore keys/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Sehati"
+          fi
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git diff --cached --quiet || { git commit -m "Organize files"; git push; }
+
+      - name: Build project
+        run: |
+          mkdir build
+          cp -r www assets build/
+          cd build
+          npm init -y
+          npm i @capacitor/core@7 @capacitor/android@7 @capacitor/local-notifications@7 \
+            @capacitor/filesystem@7 @capacitor/share@7 @fontsource/ibm-plex-sans-arabic@5
+          npm i -D @capacitor/cli@7 @capacitor/assets@3
+          echo '{"appId":"com.sigma.sehati","appName":"صحتي","webDir":"www"}' > capacitor.config.json
+          # offline font
+          F=node_modules/@fontsource/ibm-plex-sans-arabic
+          cp -r $F/files www/
+          cat $F/400.css $F/500.css $F/700.css | sed 's#\./files/#files/#g' > www/font.css
+          sed -i 's#<link href="https://fonts.googleapis.com[^>]*>#<link rel="stylesheet" href="font.css">#' www/index.html
+          npx cap add android
+          if [ -f assets/icon.png ]; then
+            npx capacitor-assets generate --android --iconBackgroundColor '#ffffff' --splashBackgroundColor '#0b7a75'
+          fi
+          sed -i 's#</manifest>#<uses-permission android:name="android.permission.USE_EXACT_ALARM"/></manifest>#' android/app/src/main/AndroidManifest.xml
+          npx cap sync android
+          mkdir -p ~/.android
+          cp ../keys/debug.keystore ~/.android/debug.keystore
+          cd android && ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sehati-APK
+          path: build/android/app/build/outputs/apk/debug/app-debug.apk
